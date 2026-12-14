@@ -8,6 +8,7 @@ export interface Transaction {
   originalAmount?: number; // if foreign currency used
   currency?: CurrencyCode;
   categoryId: string;
+  subCategoryId?: string;
   walletId: string;
   targetWalletId?: string; // used when type === 'transfer'
   date: string; // YYYY-MM-DD
@@ -19,13 +20,21 @@ export interface Transaction {
   reimburseStatus?: 'pending' | 'claimed' | 'received';
 }
 
+export interface SubCategory {
+  id: string;
+  name: string;
+}
+
 export interface Category {
   id: string;
   name: string;
   icon: string;
   color: string;
   type: 'expense' | 'income';
+  subCategories?: SubCategory[];
 }
+
+export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
 
 export type WalletType = 'bank' | 'cash' | 'ewallet' | 'investment';
 

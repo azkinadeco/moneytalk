@@ -34,6 +34,12 @@ import {
   Check,
   HandCoins,
   Repeat,
+  Cloud,
+  Copy,
+  X,
+  Link2,
+  Smartphone,
+  LogOut,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { sounds } from '../../utils/audio';
@@ -61,6 +67,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     updateCategory,
     addCategory,
     deleteCategory,
+    addSubCategory,
+    deleteSubCategory,
     wallets,
     updateWallet,
     goals,
@@ -73,6 +81,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setAppTheme,
     soundEnabled,
     toggleSound,
+    syncId,
+    syncStatus,
+    lastSyncedAt,
+    connectSyncId,
+    createNewSyncId,
+    syncNow,
+    disconnectSyncId,
     exportCSV,
     exportJSON,
     importJSON,
@@ -82,9 +97,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   } = useFinance();
 
   const [activeSection, setActiveSection] = useState<
-    'categories' | 'wallets' | 'data' | 'extra' | 'profile' | 'security'
+    'categories' | 'wallets' | 'data' | 'extra' | 'profile' | 'security' | 'sync'
   >('profile');
   const [categoryTypeFilter, setCategoryTypeFilter] = useState<'income' | 'expense'>('expense');
+
+  // Sub-category inline state
+  const [addingSubForCatId, setAddingSubForCatId] = useState<string | null>(null);
+  const [newSubInput, setNewSubInput] = useState('');
+
+  // Sync ID ("Add ID") state
+  const [syncIdInput, setSyncIdInput] = useState('');
+  const [syncFeedback, setSyncFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [isSyncBusy, setIsSyncBusy] = useState(false);
+  const [copiedSyncId, setCopiedSyncId] = useState(false);
 
   // Edit Category State
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
@@ -258,12 +283,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     e.target.value = '';
   };
 
+  // Handle Sync ID connect / login
+  const handleConnectSyncId = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!syncIdInput.trim() || isSyncBusy) return;
+    setIsSyncBusy(true);
+    setSyncFeedback(null);
+    const res = await connectSyncId(syncIdInput, 'auto');
+    setSyncFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      setSyncIdInput('');
+      confetti({ particleCount: 35, spread: 60 });
+    }
+    setIsSyncBusy(false);
+  };
+
+  const handleCreateAutoSyncId = async () => {
+    if (isSyncBusy) return;
+    setIsSyncBusy(true);
+    setSyncFeedback(null);
+    const res = await createNewSyncId();
+    setSyncFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) confetti({ particleCount: 40, spread: 65 });
+    setIsSyncBusy(false);
+  };
+
+  const handleCopySyncId = () => {
+    if (!syncId) return;
+    navigator.clipboard?.writeText(syncId);
+    setCopiedSyncId(true);
+    showToast(`ID "${syncId}" disalin`);
+    setTimeout(() => setCopiedSyncId(false), 2000);
+  };
+
   return (
     <div className="space-y-4">
       {/* Segmented Section Bar (Apple HIG 44px min touch target) */}
       <div className="flex gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4">
         {[
           { id: 'profile', label: 'Profil', icon: User },
+          { id: 'sync', label: 'Add ID', icon: Link2 },
           { id: 'categories', label: 'Kategori', icon: Tags },
           { id: 'wallets', label: 'Dompet', icon: WalletIcon },
           { id: 'data', label: 'Data', icon: Database },
@@ -284,43 +343,243 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             >
               <Icon className="w-3.5 h-3.5" />
               <span>{s.label}</span>
+              {s.id === 'sync' && syncId && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              )}
             </button>
           );
         })}
       </div>
 
-      {/* SECTION 1: UBAH KATEGORI & SUMBER PENDAPATAN (F-03 Canon) */}
+      {/* SECTION SYNC ID: ADD ID & AKSES LINTAS HP */}
+      {activeSection === 'sync' && (
+        <div className="space-y-3">
+          {/* Device Local Storage Status */}
+          <div className="p-4 rounded-3xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-500 flex items-center justify-center shrink-0">
+                <Smartphone className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                  Data Tersimpan di HP Ini
+                </h4>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {transactions.length} transaksi & {categories.length} kategori aman secara lokal
+                </p>
+              </div>
+            </div>
+            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/15 px-2.5 py-1 rounded-full shrink-0">
+              Lokal Aktif
+            </span>
+          </div>
+
+          {syncFeedback && (
+            <div
+              className={`p-3 rounded-2xl border text-xs font-semibold ${
+                syncFeedback.ok
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {syncFeedback.text}
+            </div>
+          )}
+
+          {/* Active Sync ID Card */}
+          {syncId ? (
+            <div className="p-4 card space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Cloud className="w-4 h-4 text-emerald-500" />
+                  <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    Sync ID Aktif
+                  </h3>
+                </div>
+                <span
+                  className={`text-[10px] font-bold px-2.5 py-1 rounded-full ${
+                    syncStatus === 'syncing'
+                      ? 'bg-blue-500/15 text-blue-500'
+                      : syncStatus === 'error'
+                      ? 'bg-rose-500/15 text-rose-500'
+                      : syncStatus === 'offline'
+                      ? 'bg-amber-500/15 text-amber-500'
+                      : 'bg-emerald-500/15 text-emerald-500'
+                  }`}
+                >
+                  {syncStatus === 'syncing'
+                    ? 'Menyinkronkan...'
+                    : syncStatus === 'error'
+                    ? 'Perlu Sinkron'
+                    : syncStatus === 'offline'
+                    ? 'Offline'
+                    : 'Tersinkron ✓'}
+                </span>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-zinc-700 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-semibold text-zinc-400 uppercase block">
+                    ID Akses Lintas HP
+                  </span>
+                  <p className="text-lg font-extrabold tracking-wider text-zinc-900 dark:text-zinc-50 truncate num">
+                    {syncId}
+                  </p>
+                  {lastSyncedAt && (
+                    <span className="text-[10px] text-zinc-400">
+                      Terakhir sinkron:{' '}
+                      {new Date(lastSyncedAt).toLocaleTimeString('id-ID', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopySyncId}
+                  className="min-h-[40px] px-3 rounded-xl bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all shrink-0"
+                >
+                  {copiedSyncId ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedSyncId ? 'Disalin' : 'Salin'}
+                </button>
+              </div>
+
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                Masukkan ID <strong>{syncId}</strong> di HP lain lewat menu <strong>Pengaturan → Add ID</strong> agar bisa mengakses & mengedit catatan keuangan yang sama.
+              </p>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={syncStatus === 'syncing'}
+                  onClick={() => syncNow()}
+                  className="btn-primary w-full disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-4 h-4 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                  Sinkronkan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirm('Lepas Sync ID dari HP ini? Data lokal di HP ini tetap aman dan tidak terhapus.')) {
+                      disconnectSyncId();
+                      setSyncFeedback(null);
+                    }
+                  }}
+                  className="btn-secondary w-full"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Lepas ID
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="p-4 card space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                  Add ID (Akses di HP Berbeda)
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">
+                  Buat ID baru atau masukkan ID yang sama di HP lain untuk membuka & mengedit data keuanganmu secara otomatis lintas perangkat.
+                </p>
+              </div>
+
+              <form onSubmit={handleConnectSyncId} className="space-y-2.5">
+                <label className="text-[11px] font-semibold text-zinc-400 block">
+                  Masukkan ID Pilihan / ID dari HP Lain
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="cth. MT-BUDI-2026"
+                    value={syncIdInput}
+                    onChange={e => setSyncIdInput(e.target.value.toUpperCase())}
+                    className="field flex-1 uppercase tracking-wider font-bold"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isSyncBusy || syncIdInput.trim().length < 4}
+                    className="btn-primary shrink-0 disabled:opacity-50"
+                  >
+                    {isSyncBusy ? '...' : 'Masuk ID'}
+                  </button>
+                </div>
+                <p className="text-[10px] text-zinc-400">
+                  Jika ID belum terdaftar, data HP ini akan otomatis disimpan ke ID tersebut. Jika ID sudah ada, data dari ID tersebut akan dimuat.
+                </p>
+              </form>
+
+              <div className="relative flex items-center py-1">
+                <div className="flex-1 border-t border-zinc-200 dark:border-zinc-800" />
+                <span className="px-2.5 text-[10px] font-semibold text-zinc-400 uppercase">atau</span>
+                <div className="flex-1 border-t border-zinc-200 dark:border-zinc-800" />
+              </div>
+
+              <button
+                type="button"
+                disabled={isSyncBusy}
+                onClick={handleCreateAutoSyncId}
+                className="btn-secondary w-full disabled:opacity-50"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{isSyncBusy ? 'Membuat ID...' : 'Buat ID Baru Otomatis'}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Switch ID form when already connected */}
+          {syncId && (
+            <div className="p-4 card space-y-2.5">
+              <h4 className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                Pindah ke ID Lain
+              </h4>
+              <form onSubmit={handleConnectSyncId} className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Ketik ID lain..."
+                  value={syncIdInput}
+                  onChange={e => setSyncIdInput(e.target.value.toUpperCase())}
+                  className="field flex-1 uppercase tracking-wider font-bold"
+                />
+                <button
+                  type="submit"
+                  disabled={isSyncBusy || syncIdInput.trim().length < 4}
+                  className="btn-secondary shrink-0 disabled:opacity-50"
+                >
+                  Pindah
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SECTION 1: UBAH KATEGORI & SUB KATEGORI (Tanpa Search, Simple & Sistematis) */}
       {activeSection === 'categories' && (
         <div className="space-y-3">
           <div className="p-4 card">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                Kelola Kategori
-              </h3>
+              <div>
+                <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                  Kelola Kategori & Sub Kategori
+                </h3>
+                <p className="text-[11px] text-zinc-400">
+                  Tambah atau hapus kategori & sub kategori sesuai kebutuhan
+                </p>
+              </div>
 
               <button
                 onClick={handleAddNewCategory}
-                className="min-h-[36px] flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500 text-white font-bold text-xs active:scale-95 transition-all shadow-sm"
+                className="min-h-[36px] flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500 text-white font-bold text-xs active:scale-95 transition-all shadow-sm shrink-0"
               >
                 <Plus className="w-3.5 h-3.5 stroke-[3]" />
-                <span>+ Baru</span>
+                <span>Kategori</span>
               </button>
             </div>
 
             {/* Income vs Expense Filter Switch */}
             <div className="grid grid-cols-2 p-1 rounded-2xl bg-zinc-100 dark:bg-zinc-800/80 gap-1 mb-4">
-              <button
-                type="button"
-                onClick={() => setCategoryTypeFilter('income')}
-                className={`min-h-[40px] text-xs font-bold rounded-xl transition-all ${
-                  categoryTypeFilter === 'income'
-                    ? 'bg-emerald-500 text-white shadow-sm'
-                    : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
-                }`}
-              >
-                Pemasukan ({categories.filter(c => c.type === 'income').length})
-              </button>
-
               <button
                 type="button"
                 onClick={() => setCategoryTypeFilter('expense')}
@@ -332,64 +591,156 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 Pengeluaran ({categories.filter(c => c.type === 'expense').length})
               </button>
+
+              <button
+                type="button"
+                onClick={() => setCategoryTypeFilter('income')}
+                className={`min-h-[40px] text-xs font-bold rounded-xl transition-all ${
+                  categoryTypeFilter === 'income'
+                    ? 'bg-emerald-500 text-white shadow-sm'
+                    : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                }`}
+              >
+                Pemasukan ({categories.filter(c => c.type === 'income').length})
+              </button>
             </div>
 
-            {/* Category Cards List */}
-            <div className="space-y-2">
+            {/* Category Cards List with Sub-Categories */}
+            <div className="space-y-2.5">
               {categories
                 .filter(c => c.type === categoryTypeFilter)
-                .map(cat => (
-                  <div
-                    key={cat.id}
-                    className="p-3 rounded-2xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-800 flex items-center justify-between"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div
-                        className="w-10 h-10 rounded-2xl flex items-center justify-center text-white shadow-sm"
-                        style={{ backgroundColor: cat.color }}
-                      >
-                        <DynamicIcon name={cat.icon} className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h4 className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
-                          {cat.name}
-                        </h4>
-                        <span className="text-[10px] text-zinc-400 capitalize">
-                          {cat.type === 'income' ? 'Pemasukan' : 'Pengeluaran'}
-                        </span>
-                      </div>
-                    </div>
+                .map(cat => {
+                  const subs = cat.subCategories || [];
+                  const isAddingSub = addingSubForCatId === cat.id;
+                  return (
+                    <div
+                      key={cat.id}
+                      className="p-3 rounded-2xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-800 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className="w-10 h-10 rounded-2xl flex items-center justify-center text-white shadow-sm shrink-0"
+                            style={{ backgroundColor: cat.color }}
+                          >
+                            <DynamicIcon name={cat.icon} className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <h4 className="text-xs font-bold text-zinc-900 dark:text-zinc-100 truncate">
+                              {cat.name}
+                            </h4>
+                            <span className="text-[10px] text-zinc-400">
+                              {subs.length} sub kategori
+                            </span>
+                          </div>
+                        </div>
 
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={() => {
-                          setEditingCategory(cat);
-                          setCatName(cat.name);
-                          setCatColor(cat.color);
-                          setCatIcon(cat.icon);
-                        }}
-                        className="w-10 h-10 rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:text-emerald-500 flex items-center justify-center active:scale-95 transition-all"
-                        title="Edit Kategori"
-                      >
-                        <Edit2 className="w-4 h-4" />
-                      </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sounds.playPop();
+                              setAddingSubForCatId(isAddingSub ? null : cat.id);
+                              setNewSubInput('');
+                            }}
+                            className="h-9 px-2.5 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-all"
+                            title="Tambah Sub Kategori"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Sub
+                          </button>
 
-                      {categories.filter(c => c.type === categoryTypeFilter).length > 2 && (
-                        <button
-                          onClick={() => {
-                            if (confirm(`Hapus kategori "${cat.name}"?`)) {
-                              deleteCategory(cat.id);
-                            }
-                          }}
-                          className="w-10 h-10 rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-400 hover:text-rose-500 flex items-center justify-center active:scale-95 transition-all"
-                          title="Hapus Kategori"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCategory(cat);
+                              setCatName(cat.name);
+                              setCatColor(cat.color);
+                              setCatIcon(cat.icon);
+                            }}
+                            className="w-9 h-9 rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:text-emerald-500 flex items-center justify-center active:scale-95 transition-all"
+                            title="Edit Kategori"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+
+                          {categories.filter(c => c.type === categoryTypeFilter).length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (confirm(`Hapus kategori "${cat.name}"?`)) {
+                                  deleteCategory(cat.id);
+                                }
+                              }}
+                              className="w-9 h-9 rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-400 hover:text-rose-500 flex items-center justify-center active:scale-95 transition-all"
+                              title="Hapus Kategori"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Inline Add Sub-Category Input */}
+                      {isAddingSub && (
+                        <div className="flex gap-2 pt-1 animate-fade-in">
+                          <input
+                            type="text"
+                            autoFocus
+                            placeholder={`Sub kategori baru di ${cat.name}...`}
+                            value={newSubInput}
+                            onChange={e => setNewSubInput(e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                if (newSubInput.trim()) {
+                                  addSubCategory(cat.id, newSubInput.trim());
+                                  setNewSubInput('');
+                                  setAddingSubForCatId(null);
+                                }
+                              }
+                            }}
+                            className="field !min-h-[38px] !py-1.5 !bg-white dark:!bg-zinc-900 flex-1"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!newSubInput.trim()) return;
+                              addSubCategory(cat.id, newSubInput.trim());
+                              setNewSubInput('');
+                              setAddingSubForCatId(null);
+                            }}
+                            className="btn-primary !min-h-[38px] !px-3 shrink-0"
+                          >
+                            Simpan
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Sub-Category Chips */}
+                      {subs.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1 border-t border-zinc-200/60 dark:border-zinc-700/60">
+                          {subs.map(sub => (
+                            <span
+                              key={sub.id}
+                              className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-full text-[11px] font-medium bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300"
+                            >
+                              <span>{sub.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => deleteSubCategory(cat.id, sub.id)}
+                                aria-label={`Hapus sub kategori ${sub.name}`}
+                                className="w-4 h-4 rounded-full hover:bg-rose-500/15 hover:text-rose-500 flex items-center justify-center text-zinc-400 transition-colors"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
                       )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
             </div>
           </div>
         </div>

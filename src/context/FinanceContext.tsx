@@ -15,6 +15,7 @@ import {
   ShoppingItem,
   ToastNotification,
   ToastAction,
+  SyncStatus,
 } from '../types';
 import {
   INITIAL_CATEGORIES,
@@ -27,6 +28,13 @@ import {
 } from '../utils/initialData';
 import { getCurrentMonthString, getTodayDateString, formatIDR } from '../utils/format';
 import { sounds } from '../utils/audio';
+import {
+  normalizeSyncId,
+  generateRandomSyncId,
+  pushCloudData,
+  pullCloudData,
+  SyncPayload,
+} from '../utils/cloudSync';
 
 interface HealthScoreData {
   score: number;
@@ -107,10 +115,12 @@ interface FinanceContextType {
   updateWallet: (id: string, wallet: Partial<Wallet>) => void;
   deleteWallet: (id: string) => void;
 
-  // Categories (Ubah Kategori & Sumber Pendapatan)
+  // Categories (Ubah Kategori, Sub Kategori & Sumber Pendapatan)
   addCategory: (cat: Omit<Category, 'id'>) => void;
   updateCategory: (id: string, cat: Partial<Category>) => void;
   deleteCategory: (id: string) => void;
+  addSubCategory: (categoryId: string, name: string) => void;
+  deleteSubCategory: (categoryId: string, subCategoryId: string) => void;
 
   // Goals
   addGoal: (goal: Omit<FinancialGoal, 'id'>) => void;
@@ -156,7 +166,14 @@ interface FinanceContextType {
   healthScoreData: HealthScoreData;
   monthComparison: MonthComparisonData;
 
-  // System
+  // System & Cloud Sync ID
+  syncId: string;
+  syncStatus: SyncStatus;
+  lastSyncedAt: number | null;
+  connectSyncId: (rawId: string, mode?: 'auto' | 'pull' | 'push') => Promise<{ ok: boolean; message: string }>;
+  createNewSyncId: () => Promise<{ ok: boolean; id?: string; message: string }>;
+  syncNow: () => Promise<boolean>;
+  disconnectSyncId: () => void;
   resetData: () => void;
   clearAllData: () => void;
   exportJSON: () => void;
@@ -183,7 +200,36 @@ const STORAGE_KEYS = {
   SOUND: 'moneytalk_sound_v3',
   PIN_LOCK_ENABLED: 'moneytalk_pin_enabled_v3',
   APP_PIN: 'moneytalk_app_pin_v3',
+  SYNC_ID: 'moneytalk_sync_id_v3',
+  SYNC_UPDATED_AT: 'moneytalk_sync_updated_at_v3',
+  PRE_SYNC_BACKUP: 'moneytalk_pre_sync_backup_v3',
 };
+
+function safeReadStorage<T>(key: string, fallback: T): T {
+  try {
+    const saved = localStorage.getItem(key);
+    if (!saved) return fallback;
+    return JSON.parse(saved) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Non-destructive migration: preserves 100% of existing user categories and custom edits,
+ * while hydrating default subCategories only for built-in categories that don't have them yet.
+ */
+function hydrateCategoriesWithSubCategories(saved: Category[]): Category[] {
+  const defaultMap = new Map(INITIAL_CATEGORIES.map(c => [c.id, c]));
+  return saved.map(cat => {
+    if (Array.isArray(cat.subCategories)) return cat;
+    const def = defaultMap.get(cat.id);
+    return {
+      ...cat,
+      subCategories: def?.subCategories ? [...def.subCategories] : [],
+    };
+  });
+}
 
 const DEFAULT_PROFILE: UserProfile = {
   name: 'Budi Pratama',
@@ -231,10 +277,9 @@ const INITIAL_SHOPPING: ShoppingItem[] = [
 ];
 
 export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [userProfile, setUserProfile] = useState<UserProfile>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.PROFILE);
-    return saved ? JSON.parse(saved) : DEFAULT_PROFILE;
-  });
+  const [userProfile, setUserProfile] = useState<UserProfile>(() =>
+    safeReadStorage(STORAGE_KEYS.PROFILE, DEFAULT_PROFILE)
+  );
 
   const [appTheme, setAppThemeState] = useState<AppTheme>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.APP_THEME) as AppTheme;
@@ -282,49 +327,54 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const [categories, setCategories] = useState<Category[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.CATEGORIES);
-    return saved ? JSON.parse(saved) : INITIAL_CATEGORIES;
+    const saved = safeReadStorage<Category[] | null>(STORAGE_KEYS.CATEGORIES, null);
+    return saved ? hydrateCategoriesWithSubCategories(saved) : INITIAL_CATEGORIES;
   });
 
-  const [wallets, setWallets] = useState<Wallet[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.WALLETS);
-    return saved ? JSON.parse(saved) : INITIAL_WALLETS;
-  });
+  const [wallets, setWallets] = useState<Wallet[]>(() =>
+    safeReadStorage(STORAGE_KEYS.WALLETS, INITIAL_WALLETS)
+  );
 
-  const [budgets, setBudgets] = useState<Budget[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.BUDGETS);
-    return saved ? JSON.parse(saved) : INITIAL_BUDGETS;
-  });
+  const [budgets, setBudgets] = useState<Budget[]>(() =>
+    safeReadStorage(STORAGE_KEYS.BUDGETS, INITIAL_BUDGETS)
+  );
 
-  const [goals, setGoals] = useState<FinancialGoal[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.GOALS);
-    return saved ? JSON.parse(saved) : INITIAL_GOALS;
-  });
+  const [goals, setGoals] = useState<FinancialGoal[]>(() =>
+    safeReadStorage(STORAGE_KEYS.GOALS, INITIAL_GOALS)
+  );
 
-  const [recurring, setRecurring] = useState<RecurringTransaction[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.RECURRING);
-    return saved ? JSON.parse(saved) : INITIAL_RECURRING;
-  });
+  const [recurring, setRecurring] = useState<RecurringTransaction[]>(() =>
+    safeReadStorage(STORAGE_KEYS.RECURRING, INITIAL_RECURRING)
+  );
 
-  const [debts, setDebts] = useState<DebtItem[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.DEBTS);
-    return saved ? JSON.parse(saved) : INITIAL_DEBTS;
-  });
+  const [debts, setDebts] = useState<DebtItem[]>(() =>
+    safeReadStorage(STORAGE_KEYS.DEBTS, INITIAL_DEBTS)
+  );
 
-  const [investments, setInvestments] = useState<InvestmentAsset[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.INVESTMENTS);
-    return saved ? JSON.parse(saved) : INITIAL_INVESTMENTS;
-  });
+  const [investments, setInvestments] = useState<InvestmentAsset[]>(() =>
+    safeReadStorage(STORAGE_KEYS.INVESTMENTS, INITIAL_INVESTMENTS)
+  );
 
-  const [shoppingItems, setShoppingItems] = useState<ShoppingItem[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.SHOPPING);
-    return saved ? JSON.parse(saved) : INITIAL_SHOPPING;
-  });
+  const [shoppingItems, setShoppingItems] = useState<ShoppingItem[]>(() =>
+    safeReadStorage(STORAGE_KEYS.SHOPPING, INITIAL_SHOPPING)
+  );
 
-  const [rawTransactions, setTransactions] = useState<Transaction[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.TRANSACTIONS);
-    return saved ? JSON.parse(saved) : getInitialTransactions();
+  const [rawTransactions, setTransactions] = useState<Transaction[]>(() =>
+    safeReadStorage(STORAGE_KEYS.TRANSACTIONS, getInitialTransactions())
+  );
+
+  // Cloud Sync ID state
+  const [syncId, setSyncIdState] = useState<string>(() => {
+    return localStorage.getItem(STORAGE_KEYS.SYNC_ID) || '';
   });
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(() => {
+    const saved = localStorage.getItem(STORAGE_KEYS.SYNC_UPDATED_AT);
+    return saved ? Number(saved) || null : null;
+  });
+  const isApplyingCloudRef = useRef(false);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasMountedRef = useRef(false);
 
   // Always expose transactions newest-first (date, then time, then creation order)
   const transactions = useMemo(
@@ -765,9 +815,13 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast(`Dompet dihapus. Transaksi dialihkan ke ${fallbackWallet.name}`);
   };
 
-  // Category CRUD (Ubah Kategori & Sumber Pendapatan)
+  // Category CRUD (Ubah Kategori, Sub Kategori & Sumber Pendapatan)
   const addCategory = (cat: Omit<Category, 'id'>) => {
-    const newCat: Category = { ...cat, id: `cat-${Date.now()}` };
+    const newCat: Category = {
+      ...cat,
+      subCategories: cat.subCategories || [],
+      id: `cat-${Date.now()}`,
+    };
     setCategories(prev => [...prev, newCat]);
     sounds.playSuccess();
     showToast(`Kategori "${cat.name}" berhasil dibuat`);
@@ -782,15 +836,55 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const deleteCategory = (id: string) => {
     const catToDelete = categories.find(c => c.id === id);
     if (!catToDelete) return;
+    const sameTypeCount = categories.filter(c => c.type === catToDelete.type).length;
+    if (sameTypeCount <= 1) {
+      showToast('Minimal harus tersisa 1 kategori', 'error');
+      return;
+    }
     const remaining = categories.filter(c => c.id !== id);
     const fallbackCat = remaining.find(c => c.type === catToDelete.type) || remaining[0];
     if (fallbackCat) {
       setTransactions(prev =>
-        prev.map(t => (t.categoryId === id ? { ...t, categoryId: fallbackCat.id } : t))
+        prev.map(t =>
+          t.categoryId === id ? { ...t, categoryId: fallbackCat.id, subCategoryId: undefined } : t
+        )
       );
     }
     setCategories(remaining);
     showToast(`Kategori dihapus. Transaksi dialihkan ke ${fallbackCat?.name || 'Kategori'}`);
+  };
+
+  const addSubCategory = (categoryId: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const newSub = { id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name: trimmed };
+    setCategories(prev =>
+      prev.map(c =>
+        c.id === categoryId
+          ? { ...c, subCategories: [...(c.subCategories || []), newSub] }
+          : c
+      )
+    );
+    sounds.playSuccess();
+    showToast(`Sub kategori "${trimmed}" ditambahkan`);
+  };
+
+  const deleteSubCategory = (categoryId: string, subCategoryId: string) => {
+    setCategories(prev =>
+      prev.map(c =>
+        c.id === categoryId
+          ? {
+              ...c,
+              subCategories: (c.subCategories || []).filter(s => s.id !== subCategoryId),
+            }
+          : c
+      )
+    );
+    setTransactions(prev =>
+      prev.map(t => (t.subCategoryId === subCategoryId ? { ...t, subCategoryId: undefined } : t))
+    );
+    sounds.playPop();
+    showToast('Sub kategori dihapus');
   };
 
   // Goals CRUD (Edit & Ubah Target)
@@ -1126,9 +1220,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   // Export CSV
   const exportCSV = () => {
-    const headers = ['Tanggal', 'Waktu', 'Tipe', 'Kategori', 'Dompet', 'Nominal (IDR)', 'Catatan'];
+    const headers = ['Tanggal', 'Waktu', 'Tipe', 'Kategori', 'Sub Kategori', 'Dompet', 'Nominal (IDR)', 'Catatan'];
     const rows = transactions.map(t => {
-      const cat = categories.find(c => c.id === t.categoryId)?.name || (t.type === 'transfer' ? 'Transfer' : '-');
+      const catObj = categories.find(c => c.id === t.categoryId);
+      const cat = catObj?.name || (t.type === 'transfer' ? 'Transfer' : '-');
+      const subCat =
+        t.subCategoryId && catObj?.subCategories
+          ? catObj.subCategories.find(s => s.id === t.subCategoryId)?.name || ''
+          : '';
       const wal = wallets.find(w => w.id === t.walletId)?.name || '-';
       const targetWal = t.targetWalletId ? wallets.find(w => w.id === t.targetWalletId)?.name : '';
       const walStr = targetWal ? `${wal} -> ${targetWal}` : wal;
@@ -1137,6 +1236,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         t.time || '',
         t.type === 'expense' ? 'Pengeluaran' : t.type === 'income' ? 'Pemasukan' : 'Transfer',
         `"${cat}"`,
+        `"${subCat}"`,
         `"${walStr}"`,
         t.amount,
         `"${(t.note || '').replace(/"/g, '""')}"`,
@@ -1152,6 +1252,243 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  // ==================== CLOUD SYNC ID (MULTI-DEVICE) ====================
+  const buildSnapshot = (targetSyncId: string, updatedAt = Date.now()): SyncPayload => ({
+    version: 4,
+    updatedAt,
+    syncId: targetSyncId,
+    userProfile,
+    transactions: rawTransactions,
+    categories,
+    wallets,
+    budgets,
+    goals,
+    recurring,
+    debts,
+    investments,
+    shoppingItems,
+  });
+
+  const applySnapshot = (data: SyncPayload) => {
+    isApplyingCloudRef.current = true;
+    try {
+      if (data.userProfile && typeof data.userProfile === 'object') setUserProfile(data.userProfile);
+      if (Array.isArray(data.transactions)) setTransactions(data.transactions);
+      if (Array.isArray(data.categories)) setCategories(hydrateCategoriesWithSubCategories(data.categories));
+      if (Array.isArray(data.wallets)) setWallets(data.wallets);
+      if (Array.isArray(data.budgets)) setBudgets(data.budgets);
+      if (Array.isArray(data.goals)) setGoals(data.goals);
+      if (Array.isArray(data.recurring)) setRecurring(data.recurring);
+      if (Array.isArray(data.debts)) setDebts(data.debts);
+      if (Array.isArray(data.investments)) setInvestments(data.investments);
+      if (Array.isArray(data.shoppingItems)) setShoppingItems(data.shoppingItems);
+      const ts = data.updatedAt || Date.now();
+      setLastSyncedAt(ts);
+      localStorage.setItem(STORAGE_KEYS.SYNC_UPDATED_AT, String(ts));
+    } finally {
+      setTimeout(() => {
+        isApplyingCloudRef.current = false;
+      }, 300);
+    }
+  };
+
+  const connectSyncId = async (
+    rawId: string,
+    mode: 'auto' | 'pull' | 'push' = 'auto'
+  ): Promise<{ ok: boolean; message: string }> => {
+    const cleanId = normalizeSyncId(rawId);
+    if (cleanId.length < 4) {
+      return { ok: false, message: 'ID minimal 4 karakter (huruf/angka)' };
+    }
+
+    setSyncStatus('syncing');
+    const now = Date.now();
+
+    if (mode === 'push') {
+      const res = await pushCloudData(cleanId, buildSnapshot(cleanId, now));
+      if (!res.ok) {
+        setSyncStatus('error');
+        return { ok: false, message: res.error || 'Gagal mengunggah data' };
+      }
+      setSyncIdState(cleanId);
+      localStorage.setItem(STORAGE_KEYS.SYNC_ID, cleanId);
+      setLastSyncedAt(now);
+      localStorage.setItem(STORAGE_KEYS.SYNC_UPDATED_AT, String(now));
+      setSyncStatus('synced');
+      sounds.playSuccess();
+      return { ok: true, message: `ID "${cleanId}" aktif! Data HP ini telah disimpan ke cloud.` };
+    }
+
+    const remote = await pullCloudData(cleanId);
+    if (!remote.ok) {
+      setSyncStatus('error');
+      return { ok: false, message: remote.error || 'Gagal terhubung ke server sinkronisasi' };
+    }
+
+    if (remote.data) {
+      // Save automatic pre-sync local backup so user's local device data is never lost
+      try {
+        localStorage.setItem(
+          STORAGE_KEYS.PRE_SYNC_BACKUP,
+          JSON.stringify(buildSnapshot(syncId || 'LOCAL', Date.now()))
+        );
+      } catch {
+        // ignore quota errors
+      }
+      applySnapshot(remote.data);
+      setSyncIdState(cleanId);
+      localStorage.setItem(STORAGE_KEYS.SYNC_ID, cleanId);
+      setSyncStatus('synced');
+      sounds.playSuccess();
+      return { ok: true, message: `Berhasil masuk ke ID "${cleanId}"! Data keuangan telah dimuat.` };
+    }
+
+    if (mode === 'pull') {
+      setSyncStatus('idle');
+      return { ok: false, message: `ID "${cleanId}" belum memiliki data di cloud.` };
+    }
+
+    // ID is new on cloud -> upload this device's local data as initial cloud vault
+    const pushRes = await pushCloudData(cleanId, buildSnapshot(cleanId, now));
+    if (!pushRes.ok) {
+      setSyncStatus('error');
+      return { ok: false, message: pushRes.error || 'Gagal mendaftarkan ID baru' };
+    }
+    setSyncIdState(cleanId);
+    localStorage.setItem(STORAGE_KEYS.SYNC_ID, cleanId);
+    setLastSyncedAt(now);
+    localStorage.setItem(STORAGE_KEYS.SYNC_UPDATED_AT, String(now));
+    setSyncStatus('synced');
+    sounds.playSuccess();
+    return {
+      ok: true,
+      message: `ID baru "${cleanId}" dibuat! Gunakan ID ini di HP lain untuk akses data yang sama.`,
+    };
+  };
+
+  const createNewSyncId = async (): Promise<{ ok: boolean; id?: string; message: string }> => {
+    const newId = generateRandomSyncId();
+    const res = await connectSyncId(newId, 'push');
+    return { ...res, id: res.ok ? newId : undefined };
+  };
+
+  const syncNow = async (): Promise<boolean> => {
+    if (!syncId) return false;
+    setSyncStatus('syncing');
+    const remote = await pullCloudData(syncId);
+    if (!remote.ok) {
+      setSyncStatus('error');
+      showToast('Gagal sinkronisasi, cek koneksi internet', 'error');
+      return false;
+    }
+
+    const localTs = Number(localStorage.getItem(STORAGE_KEYS.SYNC_UPDATED_AT) || '0');
+    if (remote.data && remote.data.updatedAt > localTs) {
+      applySnapshot(remote.data);
+      setSyncStatus('synced');
+      showToast('Data terbaru dari perangkat lain dimuat');
+      return true;
+    }
+
+    const now = Date.now();
+    const pushed = await pushCloudData(syncId, buildSnapshot(syncId, now));
+    if (!pushed.ok) {
+      setSyncStatus('error');
+      showToast('Gagal mengirim perubahan ke cloud', 'error');
+      return false;
+    }
+    setLastSyncedAt(now);
+    localStorage.setItem(STORAGE_KEYS.SYNC_UPDATED_AT, String(now));
+    setSyncStatus('synced');
+    showToast('Data tersinkronisasi');
+    return true;
+  };
+
+  const disconnectSyncId = () => {
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    setSyncIdState('');
+    localStorage.removeItem(STORAGE_KEYS.SYNC_ID);
+    setSyncStatus('idle');
+    showToast('Sync ID dilepas. Data tetap tersimpan di HP ini.', 'info');
+  };
+
+  // Auto-push changes to cloud (debounced 1.5s) when Sync ID is connected
+  useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
+    if (!syncId || isApplyingCloudRef.current) return;
+
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = setTimeout(async () => {
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+      setSyncStatus('syncing');
+      const now = Date.now();
+      const res = await pushCloudData(syncId, buildSnapshot(syncId, now));
+      if (res.ok) {
+        setLastSyncedAt(now);
+        localStorage.setItem(STORAGE_KEYS.SYNC_UPDATED_AT, String(now));
+        setSyncStatus('synced');
+      } else {
+        setSyncStatus('error');
+      }
+    }, 1500);
+
+    return () => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    syncId,
+    userProfile,
+    rawTransactions,
+    categories,
+    wallets,
+    budgets,
+    goals,
+    recurring,
+    debts,
+    investments,
+    shoppingItems,
+  ]);
+
+  // Auto-pull latest data from cloud on app start & when returning to tab
+  useEffect(() => {
+    if (!syncId) return;
+    let cancelled = false;
+
+    const pullLatest = async () => {
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+      const remote = await pullCloudData(syncId);
+      if (cancelled || !remote.ok || !remote.data) return;
+      const localTs = Number(localStorage.getItem(STORAGE_KEYS.SYNC_UPDATED_AT) || '0');
+      if (remote.data.updatedAt > localTs) {
+        applySnapshot(remote.data);
+        setSyncStatus('synced');
+      } else {
+        setSyncStatus('synced');
+      }
+    };
+
+    pullLatest();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') pullLatest();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncId]);
 
   return (
     <FinanceContext.Provider
@@ -1206,6 +1543,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         addCategory,
         updateCategory,
         deleteCategory,
+        addSubCategory,
+        deleteSubCategory,
         addGoal,
         updateGoal,
         updateGoalAmount,
@@ -1224,6 +1563,13 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         monthlyStats,
         healthScoreData,
         monthComparison,
+        syncId,
+        syncStatus,
+        lastSyncedAt,
+        connectSyncId,
+        createNewSyncId,
+        syncNow,
+        disconnectSyncId,
         resetData,
         clearAllData,
         exportJSON,

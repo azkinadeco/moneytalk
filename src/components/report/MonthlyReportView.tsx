@@ -19,7 +19,6 @@ import {
   Check,
   Copy,
   X,
-  Search,
   Wallet,
   ArrowRight,
   DollarSign,
@@ -49,6 +48,7 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({ onOpenRepo
   const [isCopied, setIsCopied] = useState(false);
   const [hoveredSliceIndex, setHoveredSliceIndex] = useState<number | null>(null);
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
+  const [subCatFilterParent, setSubCatFilterParent] = useState<string>('all');
 
   // Month navigation: Prev & Next month helpers
   const handlePrevMonth = () => {
@@ -139,6 +139,68 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({ onOpenRepo
 
     return { total, count: incomes.length, items };
   }, [monthTransactions, categories]);
+
+  // Sub-Category Breakdown per Month (Expense & Income)
+  const buildSubCategoryBreakdown = (txType: 'expense' | 'income', parentFilter: string) => {
+    const filteredTxs = monthTransactions.filter(
+      t => t.type === txType && (parentFilter === 'all' || t.categoryId === parentFilter)
+    );
+    const total = filteredTxs.reduce((s, t) => s + t.amount, 0);
+    const map = new Map<
+      string,
+      {
+        key: string;
+        subName: string;
+        parentId: string;
+        parentName: string;
+        color: string;
+        icon: string;
+        amount: number;
+        count: number;
+      }
+    >();
+
+    for (const t of filteredTxs) {
+      const cat = categories.find(c => c.id === t.categoryId);
+      const subObj = t.subCategoryId
+        ? cat?.subCategories?.find(s => s.id === t.subCategoryId)
+        : undefined;
+      const key = `${t.categoryId}::${subObj ? subObj.id : '__general__'}`;
+      const subName = subObj ? subObj.name : `${cat?.name || 'Lain-lain'} (Umum)`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.amount += t.amount;
+        existing.count += 1;
+      } else {
+        map.set(key, {
+          key,
+          subName,
+          parentId: t.categoryId,
+          parentName: cat?.name || 'Lain-lain',
+          color: cat?.color || '#6B7280',
+          icon: cat?.icon || 'Package',
+          amount: t.amount,
+          count: 1,
+        });
+      }
+    }
+
+    const items = Array.from(map.values())
+      .map(it => ({
+        ...it,
+        percentage: total > 0 ? Math.round((it.amount / total) * 100) : 0,
+      }))
+      .sort((a, b) => b.amount - a.amount);
+
+    const maxAmount = items.length > 0 ? Math.max(...items.map(i => i.amount), 1) : 1;
+    return { total, items, maxAmount };
+  };
+
+  const activeSubCategoryData = useMemo(() => {
+    const txType = activeTab === 'income' ? 'income' : 'expense';
+    return buildSubCategoryBreakdown(txType, subCatFilterParent);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monthTransactions, categories, activeTab, subCatFilterParent]);
 
   // Daily Cashflow Trend (Days 1 to 31)
   const dailyCashflow = useMemo(() => {
@@ -250,10 +312,33 @@ export const MonthlyReportView: React.FC<MonthlyReportViewProps> = ({ onOpenRepo
       icon: 'Package',
       color: '#10B981',
       type: 'expense' as const,
+      subCategories: [],
     };
     const txs = monthTransactions.filter(t => t.categoryId === selectedCategoryModal);
     const total = txs.reduce((sum, t) => sum + t.amount, 0);
-    return { cat, txs, total };
+
+    // Sub-category breakdown inside this category
+    const subMap = new Map<string, { name: string; amount: number; count: number }>();
+    for (const t of txs) {
+      const subObj = t.subCategoryId
+        ? cat.subCategories?.find(s => s.id === t.subCategoryId)
+        : undefined;
+      const key = subObj ? subObj.id : '__general__';
+      const label = subObj ? subObj.name : 'Umum (Tanpa Sub)';
+      const cur = subMap.get(key) || { name: label, amount: 0, count: 0 };
+      subMap.set(key, { name: label, amount: cur.amount + t.amount, count: cur.count + 1 });
+    }
+    const subItems = Array.from(subMap.entries())
+      .map(([id, v]) => ({
+        id,
+        name: v.name,
+        amount: v.amount,
+        count: v.count,
+        percentage: total > 0 ? Math.round((v.amount / total) * 100) : 0,
+      }))
+      .sort((a, b) => b.amount - a.amount);
+
+    return { cat, txs, total, subItems };
   }, [selectedCategoryModal, categories, monthTransactions]);
 
   // Share text builder
@@ -448,7 +533,10 @@ Catat & kontrol keuangan harianmu dengan Money Talk!`;
           ].map(t => (
             <button
               key={t.k}
-              onClick={() => setActiveTab(t.k as typeof activeTab)}
+              onClick={() => {
+                setActiveTab(t.k as typeof activeTab);
+                setSubCatFilterParent('all');
+              }}
               className={`segment ${activeTab === t.k ? 'segment-active' : ''}`}
             >
               {t.l}
@@ -506,6 +594,111 @@ Catat & kontrol keuangan harianmu dengan Money Talk!`;
                       </span>
                     </button>
                   ))}
+                </div>
+
+                {/* Diagram Hasil Tiap Sub Kategori */}
+                <div className="pt-4 border-t border-zinc-100 dark:border-zinc-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-emerald-500" />
+                      <h4 className="text-xs font-extrabold text-zinc-900 dark:text-zinc-100">
+                        Diagram Hasil Sub Kategori
+                      </h4>
+                    </div>
+                    <span className="text-[10px] font-bold text-zinc-400">
+                      {activeSubCategoryData.items.length} Sub
+                    </span>
+                  </div>
+
+                  {/* Filter Kategori Induk */}
+                  <div className="flex gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playPop();
+                        setSubCatFilterParent('all');
+                      }}
+                      className={`chip min-h-[32px] !py-1 text-[11px] ${
+                        subCatFilterParent === 'all' ? 'chip-active' : ''
+                      }`}
+                    >
+                      Semua
+                    </button>
+                    {data.items.map(catItem => (
+                      <button
+                        key={catItem.categoryId}
+                        type="button"
+                        onClick={() => {
+                          sounds.playPop();
+                          setSubCatFilterParent(catItem.categoryId);
+                        }}
+                        className={`chip min-h-[32px] !py-1 text-[11px] ${
+                          subCatFilterParent === catItem.categoryId ? 'chip-active' : ''
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: catItem.color }}
+                        />
+                        {catItem.name}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Visual Horizontal Bar Chart per Sub-Category */}
+                  {activeSubCategoryData.items.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-zinc-400">
+                      Belum ada data sub kategori pada filter ini.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {activeSubCategoryData.items.map(sub => {
+                        const relWidth = Math.max(
+                          6,
+                          Math.round((sub.amount / activeSubCategoryData.maxAmount) * 100)
+                        );
+                        return (
+                          <button
+                            key={sub.key}
+                            type="button"
+                            onClick={() => setSelectedCategoryModal(sub.parentId)}
+                            className="w-full text-left space-y-1 p-2.5 rounded-2xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200/70 dark:border-zinc-800 hover:border-emerald-500/40 transition-colors"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <div className="min-w-0">
+                                <span className="font-bold text-zinc-900 dark:text-zinc-100 block truncate">
+                                  {sub.subName}
+                                </span>
+                                {subCatFilterParent === 'all' && (
+                                  <span className="text-[10px] text-zinc-400">
+                                    {sub.parentName} · {sub.count}x
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-right shrink-0 num">
+                                <span className="font-extrabold text-zinc-900 dark:text-zinc-100 block">
+                                  {hideBalance ? '••••' : formatIDR(sub.amount, true)}
+                                </span>
+                                <span className="text-[10px] font-bold text-zinc-400">
+                                  {sub.percentage}%
+                                  {subCatFilterParent !== 'all' ? ` · ${sub.count}x` : ''}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="w-full h-2 rounded-full bg-zinc-200/70 dark:bg-zinc-800 overflow-hidden">
+                              <div
+                                className="h-full rounded-full transition-all duration-500"
+                                style={{
+                                  width: `${relWidth}%`,
+                                  backgroundColor: sub.color,
+                                }}
+                              />
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -818,6 +1011,37 @@ Catat & kontrol keuangan harianmu dengan Money Talk!`;
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {/* Mini Sub-Category Diagram inside Drilldown */}
+            {drilldownCategory.subItems.length > 0 && (
+              <div className="mb-4 p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200/80 dark:border-zinc-800 space-y-2.5">
+                <span className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 block">
+                  Rincian Sub Kategori
+                </span>
+                {drilldownCategory.subItems.map(sub => (
+                  <div key={sub.id} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-zinc-800 dark:text-zinc-200 truncate">
+                        {sub.name}{' '}
+                        <span className="text-[10px] text-zinc-400">({sub.count}x)</span>
+                      </span>
+                      <span className="font-bold num text-zinc-900 dark:text-zinc-100 shrink-0">
+                        {hideBalance ? '••••' : formatIDR(sub.amount, true)} ({sub.percentage}%)
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-zinc-200/70 dark:bg-zinc-700/60 overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${Math.max(4, sub.percentage)}%`,
+                          backgroundColor: drilldownCategory.cat.color,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Transaction List */}
             <div className="space-y-2">

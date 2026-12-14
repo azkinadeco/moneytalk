@@ -13,8 +13,13 @@ export const useTxMeta = () => {
     tx.type === 'transfer'
       ? TRANSFER_META
       : categories.find(c => c.id === tx.categoryId) || FALLBACK_CAT;
+  const getSubCategoryName = (tx: Transaction): string | null => {
+    if (!tx.subCategoryId || tx.type === 'transfer') return null;
+    const cat = categories.find(c => c.id === tx.categoryId);
+    return cat?.subCategories?.find(s => s.id === tx.subCategoryId)?.name || null;
+  };
   const getWalletName = (id?: string) => wallets.find(w => w.id === id)?.name || 'Dompet';
-  return { getCategory, getWalletName };
+  return { getCategory, getSubCategoryName, getWalletName };
 };
 
 interface TransactionRowProps {
@@ -26,9 +31,10 @@ interface TransactionRowProps {
 
 export const TransactionRow: React.FC<TransactionRowProps> = ({ tx, onClick, meta = 'date' }) => {
   const { hideBalance } = useFinance();
-  const { getCategory, getWalletName } = useTxMeta();
+  const { getCategory, getSubCategoryName, getWalletName } = useTxMeta();
 
   const cat = getCategory(tx);
+  const subName = getSubCategoryName(tx);
   const isExpense = tx.type === 'expense';
   const isTransfer = tx.type === 'transfer';
   const walletLabel = isTransfer
@@ -66,7 +72,7 @@ export const TransactionRow: React.FC<TransactionRowProps> = ({ tx, onClick, met
           )}
         </div>
         <p className="text-xs text-zinc-400 mt-0.5 truncate">
-          {tx.note ? `${cat.name} · ` : ''}
+          {tx.note ? `${cat.name}${subName ? ` › ${subName}` : ''} · ` : subName ? `${subName} · ` : ''}
           {walletLabel}
           {tx.tags && tx.tags.length > 0 && (
             <span className="text-emerald-600 dark:text-emerald-400"> {tx.tags.join(' ')}</span>

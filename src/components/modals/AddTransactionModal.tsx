@@ -74,6 +74,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     addTransaction,
     updateTransaction,
     addCategory,
+    addSubCategory,
     getWalletBalance,
     showToast,
     hideBalance,
@@ -83,6 +84,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [currency, setCurrency] = useState<CurrencyCode>('IDR');
   const [amountStr, setAmountStr] = useState('');
   const [categoryId, setCategoryId] = useState('');
+  const [subCategoryId, setSubCategoryId] = useState('');
   const [walletId, setWalletId] = useState('');
   const [targetWalletId, setTargetWalletId] = useState('');
   const [date, setDate] = useState(getTodayDateString());
@@ -94,6 +96,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [showNewCat, setShowNewCat] = useState(false);
   const [newCatName, setNewCatName] = useState('');
   const [newCatColor, setNewCatColor] = useState(NEW_CAT_COLORS[0]);
+  const [showNewSub, setShowNewSub] = useState(false);
+  const [newSubName, setNewSubName] = useState('');
 
   const [smartText, setSmartText] = useState('');
   const [isRecording, setIsRecording] = useState(false);
@@ -110,6 +114,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       setCurrency(tx.currency || 'IDR');
       setAmountStr(String(tx.originalAmount ?? tx.amount));
       setCategoryId(tx.categoryId || '');
+      setSubCategoryId(tx.subCategoryId || '');
       setWalletId(tx.walletId || wallets[0]?.id || '');
       setTargetWalletId(tx.targetWalletId || wallets.find(w => w.id !== tx.walletId)?.id || '');
       setDate(tx.date || getTodayDateString());
@@ -124,6 +129,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       setCurrency('IDR');
       setAmountStr('');
       setCategoryId('');
+      setSubCategoryId('');
       setWalletId(startWallet);
       setTargetWalletId(wallets.find(w => w.id !== startWallet)?.id || '');
       setDate(getTodayDateString());
@@ -134,6 +140,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     setSmartText('');
     setSmartHint(null);
     setShowNewCat(false);
+    setShowNewSub(false);
+    setNewSubName('');
     setShowCalc(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, defaultType, editingTransaction]);
@@ -147,12 +155,27 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       .sort((a, b) => (usage.get(b.id) || 0) - (usage.get(a.id) || 0));
   }, [categories, type, transactions]);
 
+  const selectedCategoryObj = useMemo(
+    () => availableCategories.find(c => c.id === categoryId) || null,
+    [availableCategories, categoryId]
+  );
+
   useEffect(() => {
     if (type === 'transfer') return;
     if (availableCategories.length && !availableCategories.some(c => c.id === categoryId)) {
       setCategoryId(availableCategories[0].id);
+      setSubCategoryId('');
     }
   }, [type, availableCategories, categoryId]);
+
+  // Clear subCategoryId if it doesn't belong to currently selected category
+  useEffect(() => {
+    if (!selectedCategoryObj) return;
+    const subs = selectedCategoryObj.subCategories || [];
+    if (subCategoryId && !subs.some(s => s.id === subCategoryId)) {
+      setSubCategoryId('');
+    }
+  }, [selectedCategoryObj, subCategoryId]);
 
   useEffect(() => {
     if (type === 'transfer' && targetWalletId === walletId) {
@@ -251,10 +274,17 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       color: newCatColor,
       icon: type === 'income' ? 'Coins' : 'ShoppingBag',
       type,
+      subCategories: [],
     });
-    showToast(`Kategori "${newCatName.trim()}" ditambahkan`);
     setNewCatName('');
     setShowNewCat(false);
+  };
+
+  const handleCreateSubCategory = () => {
+    if (!newSubName.trim() || !categoryId) return;
+    addSubCategory(categoryId, newSubName.trim());
+    setNewSubName('');
+    setShowNewSub(false);
   };
 
   const handleSubmit = (e?: React.FormEvent) => {
@@ -279,6 +309,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       originalAmount: !isIDR ? numericAmount : undefined,
       currency: !isIDR ? currency : undefined,
       categoryId: type === 'transfer' ? '' : categoryId,
+      subCategoryId: type === 'transfer' ? undefined : subCategoryId || undefined,
       walletId,
       targetWalletId: type === 'transfer' ? targetWalletId : undefined,
       date,
@@ -584,6 +615,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                       onClick={() => {
                         tap(12);
                         setCategoryId(cat.id);
+                        setSubCategoryId('');
+                        setShowNewSub(false);
                       }}
                       aria-pressed={active}
                       className={`flex flex-col items-center gap-1.5 pt-2.5 pb-2 px-1 rounded-xl border transition-all active:scale-95 ${
@@ -614,6 +647,81 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                   );
                 })}
               </div>
+
+              {/* Sub Kategori — simple, sistematis, 1-tap tanpa search */}
+              {selectedCategoryObj && (
+                <div className="mt-3 pt-3 border-t border-zinc-100 dark:border-zinc-800/80">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-semibold text-zinc-400">
+                      Sub kategori · {selectedCategoryObj.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowNewSub(v => !v)}
+                      className="text-[11px] font-bold text-emerald-500 flex items-center gap-0.5 active:scale-95"
+                    >
+                      {showNewSub ? 'Batal' : <><Plus className="w-3 h-3" /> Sub</>}
+                    </button>
+                  </div>
+
+                  {showNewSub && (
+                    <div className="mb-2 flex gap-2 animate-fade-in">
+                      <input
+                        type="text"
+                        autoFocus
+                        placeholder="Nama sub kategori..."
+                        value={newSubName}
+                        onChange={e => setNewSubName(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleCreateSubCategory();
+                          }
+                        }}
+                        className="field !min-h-[40px] !py-2 !bg-zinc-100 dark:!bg-zinc-800"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCreateSubCategory}
+                        className="btn-primary !min-h-[40px] !px-3.5 shrink-0"
+                      >
+                        Simpan
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {(selectedCategoryObj.subCategories || []).length === 0 ? (
+                      <span className="text-[11px] text-zinc-400">
+                        Belum ada sub kategori — ketuk "+ Sub" untuk menambah.
+                      </span>
+                    ) : (
+                      (selectedCategoryObj.subCategories || []).map(sub => {
+                        const active = subCategoryId === sub.id;
+                        return (
+                          <button
+                            key={sub.id}
+                            type="button"
+                            onClick={() => {
+                              tap(10);
+                              setSubCategoryId(active ? '' : sub.id);
+                            }}
+                            aria-pressed={active}
+                            className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-semibold border transition-all active:scale-95 ${
+                              active
+                                ? 'text-white border-transparent shadow-xs'
+                                : 'bg-zinc-50 dark:bg-zinc-800/60 border-zinc-200/80 dark:border-zinc-700/80 text-zinc-600 dark:text-zinc-300'
+                            }`}
+                            style={active ? { backgroundColor: selectedCategoryObj.color } : undefined}
+                          >
+                            {sub.name}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

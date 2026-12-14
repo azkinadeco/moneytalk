@@ -26,7 +26,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   onEdit,
 }) => {
   const { deleteTransaction, duplicateTransaction } = useFinance();
-  const { getCategory, getWalletName } = useTxMeta();
+  const { getCategory, getSubCategoryName, getWalletName } = useTxMeta();
   const [shareTx, setShareTx] = useState<Transaction | null>(null);
 
   if (!tx && !shareTx) return null;
@@ -36,10 +36,11 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   }
 
   const cat = getCategory(tx);
+  const subName = getSubCategoryName(tx);
   const typeMeta = TYPE_LABEL[tx.type];
 
   const rows: { label: string; value: string }[] = [
-    { label: 'Kategori', value: cat.name },
+    { label: 'Kategori', value: subName ? `${cat.name} › ${subName}` : cat.name },
     {
       label: tx.type === 'transfer' ? 'Dari → Ke' : 'Dompet',
       value:
